@@ -7,22 +7,38 @@ const isTauri = "__TAURI__" in window;
 // API invoke via embedded tiny_http server (same origin, no ACL issues)
 const eventInvoke = (() => {
   return async (command: string, args?: any): Promise<any> => {
-    try {
-      const response = await fetch("/api/invoke", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ command, args: args || {} })
-      });
-      const data = await response.json();
-      if (data.ok) {
-        return data.result;
-      }
-      throw new Error(data.error || "Invoke failed");
-    } catch (error) {
-      throw error;
+    const response = await fetch("/api/invoke", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ command, args: args || {} })
+    });
+
+    const contentType = response.headers.get("content-type") || "";
+    if (!contentType.toLowerCase().includes("application/json")) {
+      const body = await response.text();
+      throw new Error(
+        `Invoke endpoint returned ${response.status} ${response.statusText || ""} instead of JSON: ${body.slice(0, 80)}`
+      );
     }
+
+    const data = await response.json();
+    if (!response.ok || !data.ok) {
+      throw new Error(data.error || `Invoke failed with status ${response.status}`);
+    }
+    return data.result;
   };
 })();
+
+async function desktopInvoke<T = any>(command: string, args?: any, fallbackArgs = args): Promise<T> {
+  try {
+    return await invoke<T>(command, args || {});
+  } catch (error) {
+    if (!isTauri) {
+      throw error;
+    }
+    return eventInvoke(command, fallbackArgs);
+  }
+}
 
 // Base URL for other API endpoints served by the same tiny_http server
 const API_BASE = "";
@@ -766,10 +782,10 @@ function createPreviewBridge(): Window["deepseekDesktop"] {
 function createTauriBridge(): Window["deepseekDesktop"] {
   let ptySessionId = "";
   return {
-    getSettings: () => eventInvoke("get_settings"),
-    saveSettings: (settings) => eventInvoke("save_settings", settings).then(() => settings),
-    getApiKey: (provider = "deepseek") => eventInvoke("get_api_key", { provider }).then((r: any) => r?.apiKey ?? ""),
-    saveApiKey: (payload) => eventInvoke("save_api_key", { provider: payload.provider, api_key: payload.apiKey }).then(() => { return { ok: true }; }),
+    getSettings: () => desktopInvoke("get_settings"),
+    saveSettings: (settings) => desktopInvoke("save_settings", { settings }, settings).then(() => settings),
+    getApiKey: (provider = "deepseek") => desktopInvoke("get_api_key", { provider }).then((r: any) => r?.apiKey ?? ""),
+    saveApiKey: (payload) => desktopInvoke("save_api_key", { provider: payload.provider, apiKey: payload.apiKey }).then(() => { return { ok: true }; }),
     getCustomization: (settings) => invoke<CustomizationDraft>("get_customization", { settings }).catch(() => { return { skills: [], templates: [] }; }),
     createSkillTemplate: (payload) => invoke<TemplateSaveResult>("create_skill_template", {
       skillId: payload.skillId || "",
